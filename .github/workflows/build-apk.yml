@@ -3,7 +3,9 @@ name: Build Pool Aim Assist APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+      - fix-overlay-service
 
 jobs:
   build:

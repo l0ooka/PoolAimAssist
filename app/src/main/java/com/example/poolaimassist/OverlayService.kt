@@ -8,11 +8,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
@@ -23,8 +23,8 @@ import android.widget.Toast
 class OverlayService : Service() {
 
     companion object {
-        const val EXTRA_RESULT_CODE = "result_code"
-        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_RESULT_CODE = "extra_result_code"
+        const val EXTRA_RESULT_DATA = "extra_result_data"
 
         private const val TAG = "PoolAimAssist"
         private const val NOTIFICATION_ID = 1001
@@ -37,6 +37,7 @@ class OverlayService : Service() {
     private var calibrationOverlay: CalibrationOverlay? = null
     private var mediaProjection: MediaProjection? = null
     private var captureEngine: CaptureEngine? = null
+    private val detector = BallDetector()
     private var calibrating = false
 
     override fun onCreate() {
@@ -91,7 +92,7 @@ class OverlayService : Service() {
                         stopSelf()
                     }
                 },
-                null
+                Handler(Looper.getMainLooper())
             )
 
             addOverlayWindow()
@@ -101,14 +102,12 @@ class OverlayService : Service() {
                 startCalibration()
             }
 
-            captureEngine = CaptureEngine(
-                mediaProjection = mediaProjection!!,
-                onFrame = { bitmap ->
-                    // Frame processing
+            mediaProjection?.let { projection ->
+                captureEngine = CaptureEngine(this, projection) { bitmap ->
+                    processFrame(bitmap)
                 }
-            )
-
-            captureEngine?.start()
+                captureEngine?.start()
+            }
 
             Toast.makeText(this, "Aim Assist started", Toast.LENGTH_SHORT).show()
             Log.d(TAG, "Overlay service started successfully")
@@ -129,12 +128,13 @@ class OverlayService : Service() {
     private fun addOverlayWindow() {
         val wm = windowManager ?: return
 
-        overlayView = OverlayView(this)
+        val view = OverlayView(this)
+        overlayView = view
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -142,7 +142,7 @@ class OverlayService : Service() {
         )
 
         params.gravity = Gravity.TOP or Gravity.START
-        wm.addView(overlayView, params)
+        wm.addView(view, params)
 
         Log.d(TAG, "Overlay window added")
     }
@@ -150,16 +150,10 @@ class OverlayService : Service() {
     private fun addControlPanel() {
         val wm = windowManager ?: return
 
-        controlPanelView = ControlPanelView(
-            context = this,
-            onCalibrate = { startCalibration() },
-            onStop = { stopSelf() }
-        )
-
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         )
@@ -167,8 +161,15 @@ class OverlayService : Service() {
         params.gravity = Gravity.TOP or Gravity.END
         params.x = 30
         params.y = 150
-
-        wm.addView(controlPanelView, params)
+        val panel = ControlPanelView(
+            context = this,
+            windowManager = wm,
+            layoutParams = params,
+            onCalibrate = { startCalibration() },
+            onStop = { stopSelf() }
+        )
+        controlPanelView = panel
+        wm.addView(panel, params)
 
         Log.d(TAG, "Control panel added")
     }
@@ -182,8 +183,8 @@ class OverlayService : Service() {
 
         calibrationOverlay = CalibrationOverlay(
             context = this,
-            onCalibrationComplete = { points ->
-                CalibrationStore.saveCalibration(this, points)
+            onComplete = { points ->
+                CalibrationStore.savePockets(this, points)
 
                 calibrationOverlay?.let {
                     wm.removeView(it)
@@ -199,14 +200,44 @@ class OverlayService : Service() {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
 
         params.gravity = Gravity.TOP or Gravity.START
+        calibrationOverlay?.let { wm.addView(it, params) }
+    }
 
-        wm.addView(calibrationOverlay, params)
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+    private fun processFrame(bitmap: android.graphics.Bitmap) {
+        if (calibrating) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+
+        val balls = detector.detectBalls(bitmap)
+        val cue = balls.firstOrNull { it.isCueBall }
+        val objectBalls = balls.filterNot { it.isCueBall }
+        val pockets = CalibrationStore.loadPockets(this)
+
+        val guides = if (cue != null && pockets.isNotEmpty()) {
+            TrajectoryCalculator.computeShotGuides(cue, objectBalls, pockets)
+        } else {
+            emptyList()
+        }
+
+        overlayView?.setPockets(pockets)
+        overlayView?.update(cue, guides)
+
+        if (!bitmap.isRecycled) bitmap.recycle()
     }
 
     private fun createNotificationChannel() {
