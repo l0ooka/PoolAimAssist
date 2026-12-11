@@ -84,9 +84,13 @@ class CaptureEngine(
             val bitmap = Bitmap.createBitmap(
                 width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888
             )
-            bitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-            onFrame(cropped)
+            try {
+                bitmap.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
+                onFrame(cropped)
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
         } catch (e: Exception) {
             // Swallow transient capture errors (e.g. during rotation) - next frame will retry.
         } finally {

@@ -38,6 +38,7 @@ class OverlayService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var captureEngine: CaptureEngine? = null
     private val detector = BallDetector()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var calibrating = false
 
     override fun onCreate() {
@@ -104,7 +105,9 @@ class OverlayService : Service() {
 
             mediaProjection?.let { projection ->
                 captureEngine = CaptureEngine(this, projection) { bitmap ->
-                    processFrame(bitmap)
+                    mainHandler.post {
+                        processFrame(bitmap)
+                    }
                 }
                 captureEngine?.start()
             }
